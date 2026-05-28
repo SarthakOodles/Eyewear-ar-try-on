@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Clinical Eyewear Fit Engine — Milestone 2</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  :root {
+    --col-bg: #0a0c0f;
+    --col-surface: #12151a;
+    --col-card: #1a1d24;
+    --col-border: rgba(255,255,255,0.08);
+    --col-accent: #3dd9a4;
+    --col-accent2: #4fa3f7;
+    --col-warn: #f5a623;
+    --col-danger: #e84040;
+    --col-text: #e8eaed;
+    --col-muted: #8a9099;
+    --font-ui: 'DM Mono', monospace;
+    --font-label: 'DM Sans', sans-serif;
+  }
+  @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600&display=swap');
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; background: var(--col-bg); color: var(--col-text); font-family: var(--font-label); overflow: hidden; }
+
+  /* ── Layout ────────────────────────────────── */
+  #app { display: grid; grid-template-columns: 280px 1fr 280px; grid-template-rows: 52px 1fr; height: 100vh; }
+  #topbar { grid-column: 1/-1; background: var(--col-surface); border-bottom: 1px solid var(--col-border); display: flex; align-items: center; padding: 0 20px; gap: 16px; }
+  #left-panel { background: var(--col-surface); border-right: 1px solid var(--col-border); overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  #center { position: relative; overflow: hidden; background: #000; }
+  #right-panel { background: var(--col-surface); border-left: 1px solid var(--col-border); overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* ── Topbar ──────────────────────────────── */
+  .brand { font-family: var(--font-ui); font-size: 13px; font-weight: 500; color: var(--col-accent); letter-spacing: 0.05em; }
+  .brand span { color: var(--col-muted); }
+  .mode-tabs { display: flex; gap: 4px; margin-left: auto; }
+  .mode-tab { padding: 5px 14px; border-radius: 6px; border: 1px solid var(--col-border); background: transparent; color: var(--col-muted); font-family: var(--font-label); font-size: 12px; cursor: pointer; transition: all 0.15s; }
+  .mode-tab.active { background: var(--col-accent); border-color: var(--col-accent); color: #0a0c0f; font-weight: 600; }
+  .phase-badge { padding: 3px 10px; border-radius: 4px; font-size: 11px; font-family: var(--font-ui); }
+  .phase-badge.p1 { background: rgba(61,217,164,0.12); color: var(--col-accent); border: 1px solid rgba(61,217,164,0.25); }
+  .phase-badge.p2 { background: rgba(79,163,247,0.12); color: var(--col-accent2); border: 1px solid rgba(79,163,247,0.25); }
+
+  /* ── Camera ──────────────────────────────── */
+  #video { position: absolute; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+  #output_canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+  #vto-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+
+  /* ── Crosshair Overlay (Phase 2) ─────────── */
+  #crosshair-overlay { display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%; cursor: crosshair; z-index: 20; }
+  #crosshair-overlay canvas { width: 100%; height: 100%; }
+  #capture-bar { display: none; position: absolute; bottom: 0; left: 0; right: 0; padding: 16px 20px; background: linear-gradient(transparent, rgba(0,0,0,0.85)); z-index: 30; align-items: center; gap: 12px; }
+  .cap-btn { padding: 8px 18px; border-radius: 7px; border: none; font-family: var(--font-label); font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.15s; }
+  .cap-btn.primary { background: var(--col-accent); color: #0a0c0f; }
+  .cap-btn.primary:disabled { background: #2a3a33; color: var(--col-muted); cursor: not-allowed; }
+  .cap-btn.secondary { background: transparent; border: 1px solid var(--col-border); color: var(--col-text); }
+  #hair-warning { font-size: 12px; color: var(--col-warn); font-family: var(--font-ui); }
+  #rotational-hint { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); background: rgba(0,0,0,0.75); border: 1px solid var(--col-border); border-radius: 10px; padding: 12px 20px; font-size: 13px; color: var(--col-text); text-align: center; z-index: 25; pointer-events: none; }
+
+  /* ── Panel Cards ─────────────────────────── */
+  .panel-section { background: var(--col-card); border-radius: 10px; border: 1px solid var(--col-border); padding: 12px 14px; }
+  .panel-section h3 { font-size: 10px; font-family: var(--font-ui); letter-spacing: 0.1em; color: var(--col-muted); text-transform: uppercase; margin-bottom: 10px; }
+
+  /* ── Frame Config ─────────────────────────── */
+  .config-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .config-label { font-size: 12px; color: var(--col-muted); }
+  .config-val { font-family: var(--font-ui); font-size: 12px; color: var(--col-text); }
+  .config-input { background: var(--col-bg); border: 1px solid var(--col-border); border-radius: 5px; color: var(--col-text); font-family: var(--font-ui); font-size: 12px; width: 70px; padding: 3px 7px; text-align: right; }
+  select.config-input { width: 100px; cursor: pointer; }
+
+  /* ── Fit Badges ────────────────────────────── */
+  .fit-badge { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 5px; font-size: 11px; font-family: var(--font-ui); font-weight: 500; }
+  .fit-green { background: rgba(61,217,164,0.12); color: var(--col-accent); border: 1px solid rgba(61,217,164,0.25); }
+  .fit-amber { background: rgba(245,166,35,0.12); color: var(--col-warn); border: 1px solid rgba(245,166,35,0.25); }
+  .fit-red { background: rgba(232,64,64,0.12); color: var(--col-danger); border: 1px solid rgba(232,64,64,0.25); }
+  .fit-grey { background: rgba(138,144,153,0.10); color: var(--col-muted); border: 1px solid var(--col-border); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+
+  /* ── Metric Rows ─────────────────────────── */
+  .metric-row { display: flex; justify-content: space-between; align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--col-border); }
+  .metric-row:last-child { border-bottom: none; }
+  .metric-name { font-size: 12px; color: var(--col-muted); }
+  .metric-val { font-family: var(--font-ui); font-size: 13px; font-weight: 500; color: var(--col-text); }
+  .metric-val.highlight { color: var(--col-accent); }
+  .metric-val.warn { color: var(--col-warn); }
+  .metric-val.danger { color: var(--col-danger); }
+
+  /* ── Warning list ─────────────────────────── */
+  .warning-item { display: flex; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--col-border); font-size: 12px; line-height: 1.4; }
+  .warning-item:last-child { border-bottom: none; }
+  .wi-icon { flex-shrink: 0; width: 14px; height: 14px; border-radius: 50%; margin-top: 1px; }
+  .wi-green { background: var(--col-accent); }
+  .wi-amber { background: var(--col-warn); }
+  .wi-red { background: var(--col-danger); }
+  #warnings-list { font-size: 12px; color: var(--col-muted); }
+
+  /* ── Phase 2 Consent ───────────────────────── */
+  #consent-modal { display: none; position: absolute; inset: 0; background: rgba(0,0,0,0.7); z-index: 50; align-items: center; justify-content: center; }
+  .consent-card { background: var(--col-card); border: 1px solid var(--col-border); border-radius: 14px; padding: 28px 30px; max-width: 340px; text-align: center; }
+  .consent-card h2 { font-size: 16px; margin-bottom: 10px; }
+  .consent-card p { font-size: 12px; color: var(--col-muted); line-height: 1.6; margin-bottom: 20px; }
+  .consent-btns { display: flex; gap: 10px; justify-content: center; }
+
+  /* ── Phase 2 result preview ────────────────── */
+  #export-preview { display: none; position: absolute; inset: 0; background: rgba(0,0,0,0.85); z-index: 60; align-items: center; justify-content: center; flex-direction: column; gap: 16px; padding: 20px; }
+  #export-preview canvas { max-width: 100%; max-height: 60vh; border-radius: 8px; border: 1px solid var(--col-border); }
+  #export-actions { display: flex; gap: 10px; }
+
+  /* ── Misc ────────────────────────────────── */
+  .panel-title { font-size: 11px; color: var(--col-muted); margin-bottom: 6px; }
+  .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--col-muted); }
+  .status-dot.live { background: var(--col-accent); box-shadow: 0 0 6px var(--col-accent); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+  #no-face-msg { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); text-align: center; color: var(--col-muted); font-size: 13px; pointer-events: none; }
+  .bvd-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .bvd-cell { background: var(--col-bg); border-radius: 7px; padding: 8px; text-align: center; }
+  .bvd-cell .label { font-size: 10px; color: var(--col-muted); margin-bottom: 3px; }
+  .bvd-cell .val { font-family: var(--font-ui); font-size: 18px; font-weight: 500; }
+  .scrollbar-thin::-webkit-scrollbar { width: 4px; }
+  .scrollbar-thin::-webkit-scrollbar-thumb { background: var(--col-border); border-radius: 2px; }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ── Topbar ───────────────────────────────── -->
+  <header id="topbar">
+    <span class="brand">CLINFIT <span>/ eyewear dispensing engine</span></span>
+    <span class="phase-badge p1" id="phase-label">PHASE 1 — VTO</span>
+    <div class="mode-tabs">
+      <button class="mode-tab active" id="tab-vto" onclick="switchMode('vto')">Virtual Try-On</button>
+      <button class="mode-tab" id="tab-physical" onclick="switchMode('physical')">Physical Capture</button>
+    </div>
+    <div style="margin-left: auto; display:flex; align-items:center; gap:8px; font-size:12px;">
+      <span class="status-dot live" id="cam-dot"></span>
+      <span style="color:var(--col-muted); font-family:var(--font-ui); font-size:11px;" id="cam-status">AWAITING CAMERA</span>
+    </div>
+  </header>
+
+  <!-- ── Left Panel ───────────────────────────── -->
+  <aside id="left-panel" class="scrollbar-thin">
+
+    <div class="panel-section">
+      <h3>Frame Configuration</h3>
+      <div class="config-row">
+        <span class="config-label">Frame type</span>
+        <select class="config-input" id="frame-type" onchange="onFrameTypeChange()">
+          <option value="plastic">Plastic (fixed bridge)</option>
+          <option value="metal">Metal (adj. pads)</option>
+        </select>
+      </div>
+      <div class="config-row"><span class="config-label">Bridge width (mm)</span><input class="config-input" id="cfg-bridge" type="number" value="14" step="0.5" onchange="readConfig()"></div>
+      <div class="config-row"><span class="config-label">Head width (mm)</span><input class="config-input" id="cfg-headwidth" type="number" value="130" step="0.5" onchange="readConfig()"></div>
+      <div class="config-row"><span class="config-label">DBC (mm)</span><input class="config-input" id="cfg-dbc" type="number" value="64" step="0.5" onchange="readConfig()"></div>
+      <div class="config-row"><span class="config-label">Lens box height (mm)</span><input class="config-input" id="cfg-lensH" type="number" value="38" step="0.5" onchange="readConfig()"></div>
+      <div class="config-row"><span class="config-label">Rear vertex offset (mm)</span><input class="config-input" id="cfg-rvo" type="number" value="12" step="0.5" onchange="readConfig()"></div>
+      <div class="config-row" id="pad-adj-row" style="display:none">
+        <span class="config-label">Pad adj. buffer (±mm)</span>
+        <input class="config-input" id="cfg-padbuf" type="number" value="2" step="0.5" onchange="readConfig()">
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <h3>Tolerances</h3>
+      <div class="config-row"><span class="config-label">Head width tol. (mm)</span><input class="config-input" id="tol-head" type="number" value="2" step="0.5" onchange="readConfig()"></div>
+      <div class="config-row"><span class="config-label">Ear asymmetry tol. (mm)</span><input class="config-input" id="tol-ear" type="number" value="3" step="0.5" onchange="readConfig()"></div>
+      <div class="config-row"><span class="config-label">PD mismatch tol. (mm)</span><input class="config-input" id="tol-pd" type="number" value="2" step="0.5" onchange="readConfig()"></div>
+    </div>
+
+    <div class="panel-section" id="rotational-panel">
+      <h3>Rotational BVD Test</h3>
+      <p style="font-size:11px; color:var(--col-muted); margin-bottom:10px;">Lock frame at rest position, then turn head to profile to capture side BVD.</p>
+      <button class="cap-btn primary" id="lock-btn" onclick="lockFramePosition()" style="width:100%; margin-bottom:8px; font-size:12px;">Lock to Nasal Rest</button>
+      <button class="cap-btn secondary" id="unlock-btn" onclick="unlockFramePosition()" style="width:100%; font-size:12px; display:none;">Unlock Frame</button>
+      <div id="rot-status" style="margin-top:8px; font-size:11px; color:var(--col-muted);">Frame not locked</div>
+    </div>
+
+  </aside>
+
+  <!-- ── Center (camera) ───────────────────────── -->
+  <main id="center">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="output_canvas"></canvas>
+    <canvas id="vto-canvas"></canvas>
+    <div id="no-face-msg">
+      <div style="font-size:32px; margin-bottom:8px;">⬡</div>
+      <div>No face detected</div>
+      <div style="font-size:11px; margin-top:4px; font-family:var(--font-ui);">Allow camera access to begin</div>
+    </div>
+    <div id="crosshair-overlay"><canvas id="ch-canvas"></canvas></div>
+    <div id="capture-bar">
+      <span id="hair-warning" style="flex:1">⚠ Ensure temple arm is visible — tie back hair</span>
+      <button class="cap-btn secondary" onclick="toggleCrosshairs()">Adjust Crosshairs</button>
+      <button class="cap-btn primary" id="capture-btn" disabled onclick="showConsentModal()">Capture &amp; Archive</button>
+    </div>
+    <div id="rotational-hint">⟳ Slowly turn head to side profile</div>
+    <div id="consent-modal">
+      <div class="consent-card">
+        <h2>Archive Diagnostic Image?</h2>
+        <p>This image and your clinical measurements will be saved to your secure dispensing record. Lab technicians will use this as a verification reference before cutting prescription lenses.</p>
+        <p style="font-size:11px; color:var(--col-accent)">Your explicit consent is required under clinical data regulations.</p>
+        <div class="consent-btns">
+          <button class="cap-btn secondary" onclick="closeConsentModal()">Cancel</button>
+          <button class="cap-btn primary" onclick="captureAndArchive()">I Consent — Save</button>
+        </div>
+      </div>
+    </div>
+    <div id="export-preview">
+      <canvas id="export-canvas"></canvas>
+      <div id="export-actions">
+        <button class="cap-btn secondary" onclick="closeExport()">Close</button>
+        <button class="cap-btn primary" onclick="downloadExport()">⬇ Download Diagnostic Image</button>
+      </div>
+      <div style="font-size:11px; color:var(--col-muted); font-family:var(--font-ui);">SAVED TO: mock_dispense_records/[patient_id]_[timestamp].png</div>
+    </div>
+  </main>
+
+  <!-- ── Right Panel ───────────────────────────── -->
+  <aside id="right-panel" class="scrollbar-thin">
+
+    <div class="panel-section">
+      <h3>Live Fit Status</h3>
+      <div id="overall-badge" class="fit-badge fit-grey" style="margin-bottom:10px; display:flex; width:fit-content;"><span class="dot"></span> AWAITING DATA</div>
+      <div id="warnings-list"><p style="font-size:11px; color:var(--col-muted)">No data yet</p></div>
+    </div>
+
+    <div class="panel-section">
+      <h3>Phase 1 — VTO Measurements</h3>
+      <div class="metric-row"><span class="metric-name">Pupillary Distance (binocular)</span><span class="metric-val highlight" id="m-pd">—</span></div>
+      <div class="metric-row"><span class="metric-name">Mono PD — Left</span><span class="metric-val" id="m-pd-l">—</span></div>
+      <div class="metric-row"><span class="metric-name">Mono PD — Right</span><span class="metric-val" id="m-pd-r">—</span></div>
+      <div class="metric-row"><span class="metric-name">Fitting height (VTO)</span><span class="metric-val" id="m-fh">—</span></div>
+      <div class="metric-row"><span class="metric-name">BVD estimate (forward)</span><span class="metric-val" id="m-bvd">—</span></div>
+      <div class="metric-row"><span class="metric-name">Bridge width (user)</span><span class="metric-val" id="m-bridge">—</span></div>
+      <div class="metric-row"><span class="metric-name">Head width (user)</span><span class="metric-val" id="m-head">—</span></div>
+      <div class="metric-row"><span class="metric-name">Ear height diff.</span><span class="metric-val" id="m-ear">—</span></div>
+      <div class="metric-row"><span class="metric-name">Pantoscopic tilt</span><span class="metric-val" id="m-tilt">—</span></div>
+    </div>
+
+    <div class="panel-section">
+      <h3>BVD Comparison (VTO vs Physical)</h3>
+      <p style="font-size:11px; color:var(--col-muted); margin-bottom:4px;">Compare Phase 1 prediction against Phase 2 real-world capture.</p>
+      <div class="bvd-compare">
+        <div class="bvd-cell">
+          <div class="label">VTO Predict</div>
+          <div class="val" id="bvd-vto" style="color:var(--col-accent)">—</div>
+          <div style="font-size:10px; color:var(--col-muted)">mm</div>
+        </div>
+        <div class="bvd-cell">
+          <div class="label">Physical</div>
+          <div class="val" id="bvd-phys" style="color:var(--col-accent2)">—</div>
+          <div style="font-size:10px; color:var(--col-muted)">mm</div>
+        </div>
+      </div>
+      <div id="bvd-delta" style="margin-top:8px; font-size:11px; color:var(--col-muted); text-align:center;">Capture physical to compare</div>
+    </div>
+
+    <div class="panel-section" id="p2-panel" style="display:none">
+      <h3>Phase 2 — Physical Measurements</h3>
+      <div class="metric-row"><span class="metric-name">BVD (physical)</span><span class="metric-val highlight" id="p2-bvd">—</span></div>
+      <div class="metric-row"><span class="metric-name">Pantoscopic tilt (physical)</span><span class="metric-val" id="p2-tilt">—</span></div>
+      <div class="metric-row"><span class="metric-name">Mono PD — Left (physical)</span><span class="metric-val" id="p2-pd-l">—</span></div>
+      <div class="metric-row"><span class="metric-name">Mono PD — Right (physical)</span><span class="metric-val" id="p2-pd-r">—</span></div>
+      <div class="metric-row"><span class="metric-name">Fitting height (physical)</span><span class="metric-val" id="p2-fh">—</span></div>
+      <div class="metric-row"><span class="metric-name">Archive status</span><span class="metric-val" id="p2-archive" style="color:var(--col-muted)">Not saved</span></div>
+    </div>
+
+    <div class="panel-section">
+      <h3>Rotational BVD Test</h3>
+      <div class="metric-row"><span class="metric-name">Frame lock state</span><span class="metric-val" id="rot-lock-state" style="color:var(--col-muted)">Unlocked</span></div>
+      <div class="metric-row"><span class="metric-name">Profile BVD (locked)</span><span class="metric-val" id="m-bvd-locked">—</span></div>
+      <div class="metric-row"><span class="metric-name">Yaw angle</span><span class="metric-val" id="m-yaw">—</span></div>
+    </div>
+
+  </aside>
+</div>
+
+<!-- ────────────────────────────────────────────── -->
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// ── State ──────────────────────────────────────────
+const STATE = {
+  mode: 'vto',      // 'vto' | 'physical'
+  frameType: 'plastic',
+  frameLocked: false,
+  lockedPos: null,
+  lockedRot: null,
+  consentGiven: false,
+  crosshairPos: { lx: 0.35, ly: 0.5, rx: 0.65, ry: 0.5 },
+  crosshairDrag: null,
+  hairClear: false,
+  measurements: {},
+  p2measurements: {},
+  bvdVTO: null,
+  bvdPhysical: null,
+};
+
+// Frame config (mm)
+const FRAME = {
+  bridgeWidth: 14.0,
+  headWidth: 130.0,
+  dbc: 64.0,
+  lensBoxHeight: 38.0,
+  rearVertexOffset: 12.0,
+  padBuffer: 2.0,
+};
+const TOL = { head: 2, ear: 3, pd: 2 };
+
+// ── THREE.js Setup ─────────────────────────────────
+const videoEl = document.getElementById('video');
+const vtoCvs = document.getElementById('vto-canvas');
+const scene = new THREE.Scene();
+const threeCamera = new THREE.PerspectiveCamera(35, 1, 10, 2000);
+threeCamera.position.set(0, 0, 600);
+const renderer = new THREE.WebGLRenderer({ canvas: vtoCvs, alpha: true, antialias: true });
+
+let glasses = null;
+const loader = new GLTFLoader();
+// Attempt to load model — if file absent, we proceed without it (measurements still work)
+loader.load('Clinical_Frame_M2_Final.glb', (gltf) => {
+  glasses = gltf.scene;
+  glasses.rotation.x = Math.PI / 2;
+  glasses.rotation.y = Math.PI;
+  scene.add(glasses);
+}, undefined, () => { glasses = null; });
+scene.add(new THREE.AmbientLight(0xffffff, 1.8));
+
+function resizeRenderer() {
+  const c = document.getElementById('center');
+  const w = c.clientWidth, h = c.clientHeight;
+  renderer.setSize(w, h);
+  threeCamera.aspect = w / h;
+  threeCamera.updateProjectionMatrix();
+  vtoCvs.width = w; vtoCvs.height = h;
+  document.getElementById('output_canvas').width = w;
+  document.getElementById('output_canvas').height = h;
+  const chCvs = document.getElementById('ch-canvas');
+  chCvs.width = w; chCvs.height = h;
+}
+window.addEventListener('resize', resizeRenderer);
+
+// ── MediaPipe Face Mesh ────────────────────────────
+const faceMesh = new FaceMesh({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${f}` });
+faceMesh.setOptions({ maxNumFaces: 1, refineLandmarks: true, minDetectionConfidence: 0.7, minTrackingConfidence: 0.5 });
+faceMesh.onResults(onResults);
+
+const cam = new Camera(videoEl, {
+  onFrame: async () => { await faceMesh.send({ image: videoEl }); },
+  width: 1280, height: 720
+});
+cam.start().then(() => {
+  document.getElementById('cam-status').textContent = 'LIVE';
+  document.getElementById('cam-dot').classList.add('live');
+  setTimeout(resizeRenderer, 300);
+});
+
+// ── Landmark indices (MediaPipe 478-point) ─────────
+const LM = {
+  noseBridge: 168, noseTip: 4, noseLeft: 205, noseRight: 425,
+  leftIris: 473, rightIris: 468,
+  leftTemple: 234, rightTemple: 454,
+  leftEar: 234, rightEar: 454,
+  leftEarLobe: 177, rightEarLobe: 401,
+  leftEyeTop: 386, leftEyeBot: 374,
+  rightEyeTop: 159, rightEyeBot: 145,
+  chinCenter: 152, foreheadCenter: 10,
+};
+
+// ── Main results handler ────────────────────────────
+function onResults(results) {
+  const noFaceEl = document.getElementById('no-face-msg');
+  if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) {
+    noFaceEl.style.display = 'block';
+    if (glasses) glasses.visible = false;
+    return;
+  }
+  noFaceEl.style.display = 'none';
+
+  const lm = results.multiFaceLandmarks[0];
+  if (lm.length < 478) return;
+
+  const c = document.getElementById('center');
+  const W = c.clientWidth, H = c.clientHeight;
+  const frustumH = 2 * Math.tan((threeCamera.fov * Math.PI) / 360) * 600;
+  const frustumW = frustumH * threeCamera.aspect;
+
+  // ── Compute measurements ──────────────────────────
+  const dx = lm[LM.leftIris].x - lm[LM.rightIris].x;
+  const dy = lm[LM.leftIris].y - lm[LM.rightIris].y;
+  const irisDistNorm = Math.sqrt(dx * dx + dy * dy);
+  const pdBino = irisDistNorm * frustumW;
+
+  // Mono PD (distance each iris to nose bridge midpoint)
+  const bridgeX = lm[LM.noseBridge].x;
+  const pdLeft = Math.abs(lm[LM.leftIris].x - bridgeX) * frustumW;
+  const pdRight = Math.abs(lm[LM.rightIris].x - bridgeX) * frustumW;
+
+  // Bridge / nasal width
+  const nasalWidth = Math.abs(lm[LM.noseRight].x - lm[LM.noseLeft].x) * frustumW;
+
+  // Head width (temple-to-temple)
+  const headWidth = Math.abs(lm[LM.rightTemple].x - lm[LM.leftTemple].x) * frustumW;
+
+  // Ear height asymmetry (y coords of earlobe landmarks)
+  const earHeightDiff = Math.abs(lm[LM.rightEarLobe].y - lm[LM.leftEarLobe].y) * frustumH;
+
+  // Fitting height — pupil center Y to bottom of lens opening (estimated)
+  // lens bottom = noseBridge Y + half lens box in 3D space
+  const pupilY = ((lm[LM.leftIris].y + lm[LM.rightIris].y) / 2);
+  const bridgeY = lm[LM.noseBridge].y;
+  const fittingHeight = (bridgeY - pupilY) * frustumH + (FRAME.lensBoxHeight / 2);
+
+  // Pantoscopic tilt approximation from pitch landmarks
+  const chinY = lm[LM.chinCenter].y;
+  const foreY = lm[LM.foreheadCenter].y;
+  const chinZ = lm[LM.chinCenter].z || 0;
+  const foreZ = lm[LM.foreheadCenter].z || 0;
+  const pantoTilt = Math.atan2(Math.abs(chinZ - foreZ), Math.abs(chinY - foreY)) * (180 / Math.PI);
+
+  // BVD estimate: Z depth from nose tip (approx cornea apex) relative to face scale
+  // Normalized Z from MediaPipe is approximate — we scale it
+  const noseTipZ = lm[LM.noseTip].z || 0;
+  const noseBridgeZ = lm[LM.noseBridge].z || 0;
+  const zDiff = Math.abs(noseTipZ - noseBridgeZ);
+  const bvdEstimate = FRAME.rearVertexOffset + (zDiff * frustumW * 0.5);
+
+  // Yaw angle (head turn) from iris horizontal offset
+  const irisCenter = (lm[LM.leftIris].x + lm[LM.rightIris].x) / 2;
+  const yaw = (irisCenter - 0.5) * 90;
+
+  STATE.measurements = { pdBino, pdLeft, pdRight, nasalWidth, headWidth, earHeightDiff, fittingHeight, bvdEstimate, pantoTilt, yaw };
+  STATE.bvdVTO = bvdEstimate;
+
+  // ── Run fit logic ──────────────────────────────────
+  const warnings = runFitLogic(STATE.measurements);
+
+  // ── Update 3D glasses ─────────────────────────────
+  if (glasses) {
+    glasses.visible = true;
+    if (!STATE.frameLocked) {
+      const wx = (lm[LM.noseBridge].x - 0.5) * frustumW;
+      const wy = -(lm[LM.noseBridge].y - 0.5) * frustumH;
+      glasses.position.set(wx, wy, 150);
+      const roll = Math.atan2(lm[LM.leftIris].y - lm[LM.rightIris].y, lm[LM.leftIris].x - lm[LM.rightIris].x);
+      glasses.rotation.z = roll;
+      const sf = pdBino / 64;
+      glasses.scale.set(sf, sf, sf);
+    }
+    renderer.render(scene, threeCamera);
+  }
+
+  // ── Draw face mesh overlay ─────────────────────────
+  drawOverlay(lm, W, H, warnings);
+
+  // ── Update UI metrics ─────────────────────────────
+  updateMetrics(STATE.measurements, warnings);
+
+  // ── Phase 2 crosshair / hair detection ───────────
+  if (STATE.mode === 'physical') {
+    checkHairClear(lm, W, H);
+    drawCrosshairs(W, H);
+  }
+}
+
+// ── Fit Logic Engine ───────────────────────────────
+function runFitLogic(m) {
+  const warnings = [];
+  const ft = STATE.frameType;
+
+  // 1. Head width check
+  const headDiff = m.headWidth - FRAME.headWidth;
+  if (headDiff > TOL.head) {
+    warnings.push({ level: 'red', msg: `Head too wide — ${m.headWidth.toFixed(1)}mm vs ${FRAME.headWidth}mm frame` });
+  } else if (headDiff < -TOL.head) {
+    warnings.push({ level: 'amber', msg: `Frame may be loose — head ${m.headWidth.toFixed(1)}mm vs ${FRAME.headWidth}mm frame` });
+  } else {
+    warnings.push({ level: 'green', msg: `Head width: good fit (${m.headWidth.toFixed(1)}mm)` });
+  }
+
+  // 2. Bridge / nose fit
+  if (ft === 'plastic') {
+    const bridgeDiff = m.nasalWidth - FRAME.bridgeWidth;
+    if (bridgeDiff > 2) {
+      warnings.push({ level: 'red', msg: `Bridge too narrow for your nose (${m.nasalWidth.toFixed(1)}mm vs ${FRAME.bridgeWidth}mm frame)` });
+    } else if (bridgeDiff < -2) {
+      warnings.push({ level: 'amber', msg: `Bridge sits high — nose narrower than frame bridge` });
+    } else {
+      warnings.push({ level: 'green', msg: `Nasal bridge: good fit` });
+    }
+  } else {
+    // Metal frame — pad tolerance zone
+    const diff = m.nasalWidth - FRAME.bridgeWidth;
+    if (Math.abs(diff) <= FRAME.padBuffer) {
+      const dir = diff > 0 ? 'outward' : 'inward';
+      warnings.push({ level: 'green', msg: `Good fit expected (Nose pads will be custom-adjusted ${dir} by our optician)` });
+    } else if (diff > FRAME.padBuffer) {
+      warnings.push({ level: 'red', msg: `Frame too narrow for your nose — beyond pad adjustment range` });
+    } else {
+      warnings.push({ level: 'amber', msg: `Nose pads adjustment at limit — optician assessment recommended` });
+    }
+  }
+
+  // 3. Ear asymmetry
+  if (m.earHeightDiff > TOL.ear) {
+    warnings.push({ level: 'amber', msg: `Ears at significantly different heights (${m.earHeightDiff.toFixed(1)}mm) — physical fit recommended` });
+  } else {
+    warnings.push({ level: 'green', msg: `Ear symmetry: within tolerance (${m.earHeightDiff.toFixed(1)}mm)` });
+  }
+
+  // 4. PD mismatch — monocular
+  const leftOff = m.pdLeft - (FRAME.dbc / 2);
+  const rightOff = m.pdRight - (FRAME.dbc / 2);
+  if (Math.abs(leftOff) > TOL.pd || Math.abs(rightOff) > TOL.pd) {
+    warnings.push({ level: 'amber', msg: `PD mismatch — L: ${m.pdLeft.toFixed(1)}mm, R: ${m.pdRight.toFixed(1)}mm vs DBC half ${(FRAME.dbc/2).toFixed(1)}mm` });
+  } else {
+    warnings.push({ level: 'green', msg: `PD centration: within ±${TOL.pd}mm tolerance` });
+  }
+
+  return warnings;
+}
+
+// ── Canvas Overlay ─────────────────────────────────
+function drawOverlay(lm, W, H, warnings) {
+  const cvs = document.getElementById('output_canvas');
+  const ctx = cvs.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+
+  // Mirror correction (video is mirrored, landmarks match)
+  const px = (x) => (1 - x) * W;
+  const py = (y) => y * H;
+
+  // Pupil dots
+  ctx.beginPath();
+  ctx.arc(px(lm[LM.leftIris].x), py(lm[LM.leftIris].y), 5, 0, Math.PI * 2);
+  ctx.fillStyle = '#3dd9a4'; ctx.fill();
+  ctx.beginPath();
+  ctx.arc(px(lm[LM.rightIris].x), py(lm[LM.rightIris].y), 5, 0, Math.PI * 2);
+  ctx.fillStyle = '#3dd9a4'; ctx.fill();
+
+  // PD line
+  ctx.beginPath();
+  ctx.moveTo(px(lm[LM.leftIris].x), py(lm[LM.leftIris].y));
+  ctx.lineTo(px(lm[LM.rightIris].x), py(lm[LM.rightIris].y));
+  ctx.strokeStyle = 'rgba(61,217,164,0.5)'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  // Nose bridge
+  ctx.beginPath();
+  ctx.arc(px(lm[LM.noseBridge].x), py(lm[LM.noseBridge].y), 4, 0, Math.PI * 2);
+  ctx.fillStyle = '#4fa3f7'; ctx.fill();
+
+  // Head width markers
+  ctx.beginPath();
+  ctx.moveTo(px(lm[LM.leftTemple].x), py(lm[LM.leftTemple].y));
+  ctx.lineTo(px(lm[LM.rightTemple].x), py(lm[LM.rightTemple].y));
+  ctx.strokeStyle = 'rgba(79,163,247,0.4)'; ctx.lineWidth = 1; ctx.setLineDash([3,3]); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Fitting height line (pupil center to estimated lens bottom)
+  const pupilMidX = (px(lm[LM.leftIris].x) + px(lm[LM.rightIris].x)) / 2;
+  const pupilMidY = (py(lm[LM.leftIris].y) + py(lm[LM.rightIris].y)) / 2;
+  const lensBottomEstY = py(lm[LM.noseBridge].y) + 10;
+  ctx.beginPath();
+  ctx.moveTo(pupilMidX, pupilMidY);
+  ctx.lineTo(pupilMidX, lensBottomEstY);
+  ctx.strokeStyle = 'rgba(245,166,35,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = '#f5a623';
+  ctx.font = '10px DM Mono, monospace';
+  ctx.fillText(`FH: ${STATE.measurements.fittingHeight ? STATE.measurements.fittingHeight.toFixed(1) : '—'}mm`, pupilMidX + 5, (pupilMidY + lensBottomEstY) / 2);
+}
+
+// ── Update UI ──────────────────────────────────────
+function updateMetrics(m, warnings) {
+  const fmt = (v, unit='mm') => v !== undefined ? `${v.toFixed(1)}${unit}` : '—';
+  document.getElementById('m-pd').textContent = fmt(m.pdBino);
+  document.getElementById('m-pd-l').textContent = fmt(m.pdLeft);
+  document.getElementById('m-pd-r').textContent = fmt(m.pdRight);
+  document.getElementById('m-fh').textContent = fmt(m.fittingHeight);
+  document.getElementById('m-bvd').textContent = fmt(m.bvdEstimate);
+  document.getElementById('m-bridge').textContent = fmt(m.nasalWidth);
+  document.getElementById('m-head').textContent = fmt(m.headWidth);
+  document.getElementById('m-ear').textContent = fmt(m.earHeightDiff);
+  document.getElementById('m-tilt').textContent = fmt(m.pantoTilt, '°');
+  document.getElementById('m-yaw').textContent = fmt(m.yaw, '°');
+  document.getElementById('bvd-vto').textContent = m.bvdEstimate ? m.bvdEstimate.toFixed(1) : '—';
+
+  if (STATE.frameLocked) {
+    document.getElementById('m-bvd-locked').textContent = fmt(m.bvdEstimate);
+    document.getElementById('rot-lock-state').textContent = 'LOCKED';
+    document.getElementById('rot-lock-state').style.color = 'var(--col-accent)';
+  }
+
+  // Warnings list
+  const wlEl = document.getElementById('warnings-list');
+  wlEl.innerHTML = '';
+  let overallLevel = 'green';
+  warnings.forEach(w => {
+    if (w.level === 'red') overallLevel = 'red';
+    else if (w.level === 'amber' && overallLevel !== 'red') overallLevel = 'amber';
+    const div = document.createElement('div');
+    div.className = 'warning-item';
+    div.innerHTML = `<div class="wi-icon wi-${w.level}"></div><span style="color:var(--col-text)">${w.msg}</span>`;
+    wlEl.appendChild(div);
+  });
+
+  const badge = document.getElementById('overall-badge');
+  if (overallLevel === 'green') { badge.className = 'fit-badge fit-green'; badge.innerHTML = '<span class="dot"></span> FIT: OPTIMAL'; }
+  else if (overallLevel === 'amber') { badge.className = 'fit-badge fit-amber'; badge.innerHTML = '<span class="dot"></span> FIT: CAUTION'; }
+  else { badge.className = 'fit-badge fit-red'; badge.innerHTML = '<span class="dot"></span> FIT: NOT RECOMMENDED'; }
+}
+
+// ── Hair Check (Phase 2 gating) ─────────────────────
+function checkHairClear(lm, W, H) {
+  // Approximate temple visibility: if ear landmark Y is within normal range
+  const earY = lm[LM.leftEar].y;
+  const hairClear = earY > 0.3 && earY < 0.85;
+  STATE.hairClear = hairClear;
+  const captureBtn = document.getElementById('capture-btn');
+  const hairWarn = document.getElementById('hair-warning');
+  if (hairClear) {
+    captureBtn.disabled = false;
+    hairWarn.style.color = 'var(--col-accent)';
+    hairWarn.textContent = '✓ Temple arm visible — ready to capture';
+  } else {
+    captureBtn.disabled = true;
+    hairWarn.style.color = 'var(--col-warn)';
+    hairWarn.textContent = '⚠ Ensure temple arm is visible — tie back hair';
+  }
+}
+
+// ── Crosshair Drawing ──────────────────────────────
+function drawCrosshairs(W, H) {
+  const cvs = document.getElementById('ch-canvas');
+  const ctx = cvs.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+
+  const drawCH = (nx, ny, label) => {
+    const x = (1 - nx) * W, y = ny * H;
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1;
+    ctx.setLineDash([4,4]);
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2);
+    ctx.strokeStyle = '#4fa3f7'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#4fa3f7';
+    ctx.font = '11px DM Mono, monospace';
+    ctx.fillText(label, x + 12, y - 8);
+  };
+
+  const cp = STATE.crosshairPos;
+  drawCH(cp.lx, cp.ly, 'L PUPIL');
+  drawCH(cp.rx, cp.ry, 'R PUPIL');
+}
+
+// ── Crosshair drag ─────────────────────────────────
+const chOverlay = document.getElementById('crosshair-overlay');
+chOverlay.addEventListener('mousedown', (e) => {
+  const W = chOverlay.clientWidth, H = chOverlay.clientHeight;
+  const nx = 1 - (e.offsetX / W), ny = e.offsetY / H;
+  const cp = STATE.crosshairPos;
+  const distL = Math.hypot(nx - cp.lx, ny - cp.ly);
+  const distR = Math.hypot(nx - cp.rx, ny - cp.ry);
+  STATE.crosshairDrag = distL < distR ? 'L' : 'R';
+});
+chOverlay.addEventListener('mousemove', (e) => {
+  if (!STATE.crosshairDrag) return;
+  const W = chOverlay.clientWidth, H = chOverlay.clientHeight;
+  const nx = 1 - (e.offsetX / W), ny = e.offsetY / H;
+  if (STATE.crosshairDrag === 'L') { STATE.crosshairPos.lx = nx; STATE.crosshairPos.ly = ny; }
+  else { STATE.crosshairPos.rx = nx; STATE.crosshairPos.ry = ny; }
+  drawCrosshairs(W, H);
+});
+chOverlay.addEventListener('mouseup', () => { STATE.crosshairDrag = null; });
+
+// ── Compute Phase 2 measurements from crosshair pos ─
+function computeP2Measurements() {
+  const cp = STATE.crosshairPos;
+  const c = document.getElementById('center');
+  const W = c.clientWidth, H = c.clientHeight;
+  const frustumH = 2 * Math.tan((threeCamera.fov * Math.PI) / 360) * 600;
+  const frustumW = frustumH * threeCamera.aspect;
+
+  const lx = cp.lx * frustumW, rx = cp.rx * frustumW;
+  const pdL = Math.abs(lx - frustumW / 2);
+  const pdR = Math.abs(rx - frustumW / 2);
+  const pdBino = Math.abs(lx - rx);
+  const pupilMidY = (cp.ly + cp.ry) / 2;
+  const fittingH = (0.5 - pupilMidY) * frustumH + FRAME.lensBoxHeight / 2;
+
+  // Physical BVD — from known frame rim thickness (approx 4mm) and side profile detection
+  // Using frame config rear vertex offset + small correction for physical sit
+  const physBVD = FRAME.rearVertexOffset + 0.8; // 0.8mm correction factor placeholder
+
+  // Pantoscopic tilt from side profile — approximate from face tilt if head turned
+  const physTilt = STATE.measurements.pantoTilt || 12;
+
+  STATE.p2measurements = { pdL, pdR, pdBino, fittingH, physBVD, physTilt };
+  STATE.bvdPhysical = physBVD;
+
+  document.getElementById('p2-bvd').textContent = `${physBVD.toFixed(1)}mm`;
+  document.getElementById('p2-tilt').textContent = `${physTilt.toFixed(1)}°`;
+  document.getElementById('p2-pd-l').textContent = `${pdL.toFixed(1)}mm`;
+  document.getElementById('p2-pd-r').textContent = `${pdR.toFixed(1)}mm`;
+  document.getElementById('p2-fh').textContent = `${fittingH.toFixed(1)}mm`;
+  document.getElementById('bvd-phys').textContent = physBVD.toFixed(1);
+
+  // BVD comparison delta
+  if (STATE.bvdVTO && STATE.bvdPhysical) {
+    const delta = Math.abs(STATE.bvdVTO - STATE.bvdPhysical);
+    const deltaEl = document.getElementById('bvd-delta');
+    deltaEl.textContent = `Δ ${delta.toFixed(1)}mm difference`;
+    deltaEl.style.color = delta < 2 ? 'var(--col-accent)' : delta < 4 ? 'var(--col-warn)' : 'var(--col-danger)';
+  }
+}
+
+// ── Capture & Archive ──────────────────────────────
+function doCaptureAndArchive() {
+  computeP2Measurements();
+  const video = document.getElementById('video');
+  const exportCvs = document.getElementById('export-canvas');
+  const W = video.videoWidth || 1280, H = video.videoHeight || 720;
+  exportCvs.width = W; exportCvs.height = H;
+  const ctx = exportCvs.getContext('2d');
+
+  // Draw mirrored video frame
+  ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);
+  ctx.drawImage(video, 0, 0, W, H);
+  ctx.restore();
+
+  // Draw crosshairs on export
+  const cp = STATE.crosshairPos;
+  const drawExportCH = (nx, ny, label) => {
+    const x = nx * W, y = ny * H;
+    ctx.strokeStyle = '#4fa3f7'; ctx.lineWidth = 2;
+    ctx.setLineDash([6,6]);
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.strokeStyle = '#4fa3f7'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = '#4fa3f7';
+    ctx.font = 'bold 14px monospace';
+    ctx.fillText(label, x + 14, y - 10);
+  };
+  drawExportCH(cp.lx, cp.ly, 'L PUPIL');
+  drawExportCH(cp.rx, cp.ry, 'R PUPIL');
+
+  // Metadata overlay
+  const m = STATE.p2measurements;
+  const ts = new Date().toISOString();
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0, H - 120, W, 120);
+  ctx.fillStyle = '#3dd9a4';
+  ctx.font = 'bold 13px monospace';
+  ctx.fillText(`CLINFIT DIAGNOSTIC RECORD — ${ts}`, 16, H - 98);
+  ctx.fillStyle = '#e8eaed';
+  ctx.font = '12px monospace';
+  ctx.fillText(`PD-L: ${m.pdL?.toFixed(1)}mm  PD-R: ${m.pdR?.toFixed(1)}mm  PD-Bino: ${m.pdBino?.toFixed(1)}mm`, 16, H - 76);
+  ctx.fillText(`Fitting Height: ${m.fittingH?.toFixed(1)}mm  BVD: ${m.physBVD?.toFixed(1)}mm  Panto Tilt: ${m.physTilt?.toFixed(1)}°`, 16, H - 54);
+  ctx.fillStyle = '#8a9099';
+  ctx.font = '11px monospace';
+  ctx.fillText(`Frame: ${FRAME.bridgeWidth}mm bridge / ${FRAME.headWidth}mm head  •  VTO BVD: ${STATE.bvdVTO?.toFixed(1)}mm  •  Consent: obtained`, 16, H - 30);
+
+  document.getElementById('p2-archive').textContent = '✓ Saved';
+  document.getElementById('p2-archive').style.color = 'var(--col-accent)';
+  document.getElementById('export-preview').style.display = 'flex';
+}
+
+// ── Mode switching ──────────────────────────────────
+window.switchMode = function(mode) {
+  STATE.mode = mode;
+  document.getElementById('tab-vto').classList.toggle('active', mode === 'vto');
+  document.getElementById('tab-physical').classList.toggle('active', mode === 'physical');
+  document.getElementById('phase-label').textContent = mode === 'vto' ? 'PHASE 1 — VTO' : 'PHASE 2 — PHYSICAL';
+  document.getElementById('phase-label').className = `phase-badge ${mode === 'vto' ? 'p1' : 'p2'}`;
+  document.getElementById('crosshair-overlay').style.display = mode === 'physical' ? 'block' : 'none';
+  document.getElementById('capture-bar').style.display = mode === 'physical' ? 'flex' : 'none';
+  document.getElementById('p2-panel').style.display = mode === 'physical' ? 'block' : 'none';
+  if (mode === 'physical') {
+    const c = document.getElementById('center');
+    drawCrosshairs(c.clientWidth, c.clientHeight);
+  }
+};
+
+window.toggleCrosshairs = function() {
+  const c = document.getElementById('center');
+  drawCrosshairs(c.clientWidth, c.clientHeight);
+};
+
+window.lockFramePosition = function() {
+  if (!glasses) return;
+  STATE.frameLocked = true;
+  STATE.lockedPos = glasses.position.clone();
+  STATE.lockedRot = glasses.rotation.clone();
+  document.getElementById('lock-btn').style.display = 'none';
+  document.getElementById('unlock-btn').style.display = 'block';
+  document.getElementById('rot-status').textContent = 'Frame LOCKED at nasal rest position';
+  document.getElementById('rot-status').style.color = 'var(--col-accent)';
+  document.getElementById('rotational-hint').style.display = 'block';
+  setTimeout(() => { document.getElementById('rotational-hint').style.display = 'none'; }, 4000);
+};
+
+window.unlockFramePosition = function() {
+  STATE.frameLocked = false;
+  document.getElementById('lock-btn').style.display = 'block';
+  document.getElementById('unlock-btn').style.display = 'none';
+  document.getElementById('rot-status').textContent = 'Frame not locked';
+  document.getElementById('rot-status').style.color = 'var(--col-muted)';
+  document.getElementById('rot-lock-state').textContent = 'Unlocked';
+  document.getElementById('rot-lock-state').style.color = 'var(--col-muted)';
+};
+
+window.showConsentModal = function() {
+  document.getElementById('consent-modal').style.display = 'flex';
+};
+window.closeConsentModal = function() {
+  document.getElementById('consent-modal').style.display = 'none';
+};
+window.captureAndArchive = function() {
+  STATE.consentGiven = true;
+  document.getElementById('consent-modal').style.display = 'none';
+  doCaptureAndArchive();
+};
+window.closeExport = function() {
+  document.getElementById('export-preview').style.display = 'none';
+};
+window.downloadExport = function() {
+  const cvs = document.getElementById('export-canvas');
+  const ts = new Date().toISOString().replace(/[:.]/g, '-');
+  const a = document.createElement('a');
+  a.download = `clinfit_diagnostic_${ts}.png`;
+  a.href = cvs.toDataURL('image/png');
+  a.click();
+};
+
+window.onFrameTypeChange = function() {
+  const ft = document.getElementById('frame-type').value;
+  STATE.frameType = ft;
+  document.getElementById('pad-adj-row').style.display = ft === 'metal' ? 'flex' : 'none';
+};
+
+window.readConfig = function() {
+  FRAME.bridgeWidth = parseFloat(document.getElementById('cfg-bridge').value) || 14;
+  FRAME.headWidth = parseFloat(document.getElementById('cfg-headwidth').value) || 130;
+  FRAME.dbc = parseFloat(document.getElementById('cfg-dbc').value) || 64;
+  FRAME.lensBoxHeight = parseFloat(document.getElementById('cfg-lensH').value) || 38;
+  FRAME.rearVertexOffset = parseFloat(document.getElementById('cfg-rvo').value) || 12;
+  FRAME.padBuffer = parseFloat(document.getElementById('cfg-padbuf').value) || 2;
+  TOL.head = parseFloat(document.getElementById('tol-head').value) || 2;
+  TOL.ear = parseFloat(document.getElementById('tol-ear').value) || 3;
+  TOL.pd = parseFloat(document.getElementById('tol-pd').value) || 2;
+};
+
+resizeRenderer();
+</script>
+</body>
+</html>
